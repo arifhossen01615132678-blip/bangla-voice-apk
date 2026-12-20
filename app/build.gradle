@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+def buildNum = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+
 android {
     namespace 'com.arif.banglavoice'
     compileSdk 34
@@ -10,13 +12,26 @@ android {
         applicationId "com.arif.banglavoice"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode buildNum
+        versionName "1.0.${buildNum}"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file("release-key.jks")
+            storePassword System.getenv("KEYSTORE_PASSWORD") ?: "BanglaVoice2026"
+            keyAlias System.getenv("KEY_ALIAS") ?: "banglavoice"
+            keyPassword System.getenv("KEY_PASSWORD") ?: "BanglaVoice2026"
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            signingConfig signingConfigs.release
         }
     }
 
