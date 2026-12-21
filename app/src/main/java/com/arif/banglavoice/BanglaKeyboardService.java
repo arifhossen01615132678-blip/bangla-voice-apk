@@ -7,31 +7,64 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 public class BanglaKeyboardService extends InputMethodService {
     private FloatingDrawOverlay drawOverlay;
-    private LinearLayout topBar;
     private LinearLayout keyContainer;
+    private final Button[] sugBtns = new Button[3];
+    private final String[] sugWords = {"", "", ""};
+    private final int[] sugReplace = {0, 0, 0};
     private SharedPreferences mem;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private int langMode = 0;
+    private int panelMode = 0;
+    private int emojiTab = 0;
+    private int keyHeightDp = 42;
     private boolean numberMode = false;
-    private boolean emojiMode = false;
     private boolean upperMode = false;
     private boolean sentenceMoodMode = false;
-    private String lastCommittedWord = "";
+    private boolean drawPreferred = false;
+    private String lastWord = "";
     private final StringBuilder currentWord = new StringBuilder();
+
     private final Map<String, String> shortcuts = new HashMap<>();
+    private final Map<String, String> phonetic = new HashMap<>();
+    private final Map<String, String> learnedDisp = new HashMap<>();
+    private final Map<String, List<String>> nextMap = new HashMap<>();
+    private final List<String> enDict = Arrays.asList(
+        "about", "achieve", "accommodate", "address", "afternoon", "always",
+        "appreciate", "because", "believe", "between", "business", "calendar",
+        "comfortable", "complete", "connect", "definitely", "different",
+        "embarrass", "english", "environment", "especially", "everyone",
+        "example", "experience", "favorite", "friend", "government", "happy",
+        "hello", "important", "information", "interesting", "knowledge",
+        "language", "message", "morning", "necessary", "number", "opportunity",
+        "people", "please", "possible", "problem", "question", "really",
+        "receive", "remember", "restaurant", "schedule", "separate", "should",
+        "something", "special", "success", "surprise", "thank", "thought",
+        "together", "tomorrow", "tonight", "understand", "usually", "welcome"
+    );
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -41,37 +74,151 @@ public class BanglaKeyboardService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         mem = getSharedPreferences("kb_memory", Context.MODE_PRIVATE);
+        keyHeightDp = mem.getInt("key_h", 42);
+        langMode = mem.getInt("lang_mode", 0);
+        drawPreferred = mem.getBoolean("draw_pref", false);
+        loadStaticMaps();
+        loadMemoryCache();
+    }
+
+    private void loadStaticMaps() {
         shortcuts.put("tki", "tmi");
         shortcuts.put("kmm", "kmn");
         shortcuts.put("slm", "আসসালামু আলাইকুম");
-        shortcuts.put("ami", "আমি");
-        shortcuts.put("kmn", "kmn");
         shortcuts.put("valo", "ভালো আছি");
         shortcuts.put("bhalo", "ভালো আছি");
         shortcuts.put("dhn", "ধন্যবাদ");
+        phonetic.put("ami", "আমি");
+        phonetic.put("tmi", "তুমি");
+        phonetic.put("tumi", "তুমি");
+        phonetic.put("apni", "আপনি");
+        phonetic.put("kmn", "কেমন");
+        phonetic.put("kemon", "কেমন");
+        phonetic.put("acho", "আছো");
+        phonetic.put("achen", "আছেন");
+        phonetic.put("achi", "আছি");
+        phonetic.put("valo", "ভালো");
+        phonetic.put("bhalo", "ভালো");
+        phonetic.put("kharap", "খারাপ");
+        phonetic.put("ki", "কী");
+        phonetic.put("keno", "কেন");
+        phonetic.put("kothay", "কোথায়");
+        phonetic.put("kokhon", "কখন");
+        phonetic.put("ajke", "আজকে");
+        phonetic.put("kal", "কাল");
+        phonetic.put("ekhon", "এখন");
+        phonetic.put("pore", "পরে");
+        phonetic.put("onek", "অনেক");
+        phonetic.put("khub", "খুব");
+        phonetic.put("sundor", "সুন্দর");
+        phonetic.put("bangla", "বাংলা");
+        phonetic.put("bangladesh", "বাংলাদেশ");
+        phonetic.put("korte", "করতে");
+        phonetic.put("parchi", "পারছি");
+        phonetic.put("parina", "পারি না");
+        phonetic.put("dhonnobad", "ধন্যবাদ");
+        phonetic.put("bhalobashi", "ভালোবাসি");
+        phonetic.put("valobashi", "ভালোবাসি");
+        phonetic.put("mon", "মন");
+        phonetic.put("kotha", "কথা");
+        phonetic.put("kaj", "কাজ");
+        phonetic.put("bari", "বাড়ি");
+    }
+
+    private void loadMemoryCache() {
+        learnedDisp.clear();
+        nextMap.clear();
+        for (Map.Entry<String, ?> e : mem.getAll().entrySet()) {
+            String k = e.getKey();
+            if (k.startsWith("v_") && e.getValue() instanceof String) {
+                learnedDisp.put(k.substring(2), (String) e.getValue());
+            } else if (k.startsWith("n_") && e.getValue() instanceof String) {
+                List<String> list = new ArrayList<>();
+                for (String s : ((String) e.getValue()).split("\\|")) {
+                    if (!s.isEmpty()) list.add(s);
+                }
+                nextMap.put(k.substring(2), list);
+            }
+        }
+    }
+    private void styleNavBar() {
+        if (getWindow() == null || getWindow().getWindow() == null) return;
+        Window w = getWindow().getWindow();
+        w.setNavigationBarColor(Color.parseColor("#0F172A"));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            View dec = w.getDecorView();
+            int f = dec.getSystemUiVisibility();
+            dec.setSystemUiVisibility(f & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
     }
 
     @Override
     public View onCreateInputView() {
+        styleNavBar();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0F172A"));
-        root.setPadding(dp(3), dp(4), dp(3), dp(6));
+        root.setPadding(dp(3), dp(3), dp(3), dp(5));
 
-        topBar = new LinearLayout(this);
+        LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setPadding(0, dp(1), 0, dp(3));
+
+        Button drawBtn = makeKey("✎", "#7C3AED", 0.65f, 32, 14f);
+        drawBtn.setOnClickListener(v -> {
+            drawPreferred = true;
+            mem.edit().putBoolean("draw_pref", true).apply();
+            openDrawOverlay();
+        });
+        topBar.addView(drawBtn);
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button sb = makeKey("", "#1E293B", 1.15f, 32, 13f);
+            sb.setOnClickListener(v -> applySuggestion(idx));
+            sb.setOnLongClickListener(v -> deleteSuggestion(idx));
+            sugBtns[i] = sb;
+            topBar.addView(sb);
+        }
+
+        Button setBtn = makeKey("⚙", "#334155", 0.65f, 32, 14f);
+        setBtn.setOnClickListener(v -> {
+            panelMode = (panelMode == 2) ? 0 : 2;
+            renderPanel();
+        });
+        topBar.addView(setBtn);
 
         keyContainer = new LinearLayout(this);
         keyContainer.setOrientation(LinearLayout.VERTICAL);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(34)));
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(36)));
         root.addView(keyContainer);
 
-        renderKeys();
-        refreshTopBar();
+        renderPanel();
+        updateSuggestions();
         return root;
+    }
+
+    @Override
+    public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        styleNavBar();
+        if (drawPreferred && Settings.canDrawOverlays(this)) {
+            openDrawOverlay();
+        }
+    }
+
+    @Override
+    public void onFinishInputView(boolean finishingInput) {
+        if (drawOverlay != null) drawOverlay.hide();
+        super.onFinishInputView(finishingInput);
+    }
+
+    @Override
+    public void onWindowHidden() {
+        if (drawOverlay != null) drawOverlay.hide();
+        super.onWindowHidden();
     }
 
     private void openDrawOverlay() {
@@ -89,15 +236,20 @@ public class BanglaKeyboardService extends InputMethodService {
                 @Override
                 public void onCommitWord(String word, boolean addSpace) {
                     InputConnection ic = getCurrentInputConnection();
-                    if (ic != null) {
-                        ic.commitText(addSpace ? (word + " ") : word, 1);
-                    }
+                    if (ic != null) ic.commitText(addSpace ? (word + " ") : word, 1);
                     recordWord(word);
                 }
 
                 @Override
-                public void onRequestKeyboard() {
+                public void onSwitchToTyping() {
+                    drawPreferred = false;
+                    mem.edit().putBoolean("draw_pref", false).apply();
                     requestShowSelf(0);
+                }
+
+                @Override
+                public void onCloseOverlay() {
+                    requestHideSelf(0);
                 }
             });
         }
@@ -107,22 +259,22 @@ public class BanglaKeyboardService extends InputMethodService {
 
     private void recordWord(String word) {
         String w = word.trim();
-        if (w.isEmpty()) return;
+        if (w.length() < 2) return;
         String keyW = w.toLowerCase();
-        int count = mem.getInt("w_" + keyW, 0) + 1;
+        learnedDisp.put(keyW, w);
         SharedPreferences.Editor ed = mem.edit();
-        ed.putInt("w_" + keyW, count);
         ed.putString("v_" + keyW, w);
-        if (!lastCommittedWord.isEmpty()) {
-            String prev = lastCommittedWord.toLowerCase();
-            String oldList = mem.getString("n_" + prev, "");
+        if (!lastWord.isEmpty()) {
+            String prev = lastWord.toLowerCase();
+            List<String> cur = nextMap.get(prev);
             List<String> items = new ArrayList<>();
             items.add(w);
-            for (String s : oldList.split("\\|")) {
-                if (!s.isEmpty() && !s.equalsIgnoreCase(w) && items.size() < 4) {
-                    items.add(s);
+            if (cur != null) {
+                for (String s : cur) {
+                    if (!s.equalsIgnoreCase(w) && items.size() < 4) items.add(s);
                 }
             }
+            nextMap.put(prev, items);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < items.size(); i++) {
                 if (i > 0) sb.append("|");
@@ -131,42 +283,40 @@ public class BanglaKeyboardService extends InputMethodService {
             ed.putString("n_" + prev, sb.toString());
         }
         ed.apply();
-        lastCommittedWord = w;
+        lastWord = w;
     }
 
-    private int editDistance(String a, String b) {
+    private int editDist(String a, String b) {
         int[][] d = new int[a.length() + 1][b.length() + 1];
         for (int i = 0; i <= a.length(); i++) d[i][0] = i;
         for (int j = 0; j <= b.length(); j++) d[0][j] = j;
         for (int i = 1; i <= a.length(); i++) {
             for (int j = 1; j <= b.length(); j++) {
-                int cost = (a.charAt(i - 1) == b.charAt(j - 1)) ? 0 : 1;
-                d[i][j] = Math.min(
-                    Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1),
-                    d[i - 1][j - 1] + cost
-                );
+                int c = (a.charAt(i - 1) == b.charAt(j - 1)) ? 0 : 1;
+                d[i][j] = Math.min(Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1), d[i - 1][j - 1] + c);
             }
         }
         return d[a.length()][b.length()];
     }
-    private Button makeKey(String label, String hex, float weight, int heightDp, float textSp) {
+    private Button makeKey(String label, String hex, float weight, int hDp, float sp) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextSize(textSp);
+        b.setTextSize(sp);
         b.setTextColor(Color.WHITE);
-        b.setPadding(dp(2), 0, dp(2), 0);
+        b.setPadding(dp(1), 0, dp(1), 0);
         GradientDrawable g = new GradientDrawable();
         g.setColor(Color.parseColor(hex));
-        g.setCornerRadius(dp(7));
+        g.setCornerRadius(dp(6));
         b.setBackground(g);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(heightDp), weight);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(hDp), weight);
         lp.setMargins(dp(2), dp(2), dp(2), dp(2));
         b.setLayoutParams(lp);
         return b;
     }
 
-    private void commitChar(String txt, boolean isWordChar) {
+    private void commitTextFast(View v, String txt, boolean isWordChar) {
+        if (v != null) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.commitText(txt, 1);
         sentenceMoodMode = false;
@@ -181,35 +331,38 @@ public class BanglaKeyboardService extends InputMethodService {
                 sentenceMoodMode = true;
             }
         }
-        refreshTopBar();
+        updateSuggestions();
     }
 
-    private void renderKeys() {
-        keyContainer.removeAllViews();
-        if (emojiMode) {
-            String[][] emRows = {
-                {"😊", "😂", "❤️", "🥰", "😍", "😘", "😎", "🤔"},
-                {"😔", "😢", "😭", "😠", "😮", "😴", "🤒", "🙏"},
-                {"👍", "👏", "🤲", "🔥", "✨", "🎉", "👋", "💯"}
-            };
-            for (String[] row : emRows) {
-                LinearLayout line = new LinearLayout(this);
-                line.setOrientation(LinearLayout.HORIZONTAL);
-                for (String em : row) {
-                    Button b = makeKey(em, "#1E293B", 1f, 44, 18f);
-                    b.setOnClickListener(v -> commitChar(em, false));
-                    line.addView(b);
-                }
-                keyContainer.addView(line);
+    private void deleteSmart() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) {
+            ic.commitText("", 1);
+            currentWord.setLength(0);
+        } else {
+            ic.deleteSurroundingText(1, 0);
+            if (currentWord.length() > 0) {
+                currentWord.deleteCharAt(currentWord.length() - 1);
             }
-            LinearLayout backRow = new LinearLayout(this);
-            Button abc = makeKey("ABC", "#334155", 1f, 40, 14f);
-            abc.setOnClickListener(v -> {
-                emojiMode = false;
-                renderKeys();
-            });
-            backRow.addView(abc);
-            keyContainer.addView(backRow);
+        }
+        sentenceMoodMode = false;
+        updateSuggestions();
+    }
+
+    private void renderPanel() {
+        keyContainer.removeAllViews();
+        if (panelMode == 1) {
+            renderEmojiPanel();
+            return;
+        }
+        if (panelMode == 2) {
+            renderSettingsPanel();
+            return;
+        }
+        if (langMode == 2 && !numberMode) {
+            renderBanglaLayout();
             return;
         }
 
@@ -225,104 +378,170 @@ public class BanglaKeyboardService extends InputMethodService {
             line.setGravity(Gravity.CENTER);
 
             if (r == 2 && !numberMode) {
-                Button shift = makeKey(upperMode ? "⬆" : "⇧", "#334155", 1.3f, 44, 15f);
+                Button shift = makeKey(upperMode ? "⬆" : "⇧", "#334155", 1.3f, keyHeightDp, 15f);
                 shift.setOnClickListener(v -> {
                     upperMode = !upperMode;
-                    renderKeys();
+                    renderPanel();
                 });
                 line.addView(shift);
             }
 
             char[] chars = rows[r].toCharArray();
             for (int i = 0; i < chars.length; i++) {
-                char c = chars[i];
-                String txt = (!numberMode && upperMode)
+                final char c = chars[i];
+                final String txt = (!numberMode && upperMode)
                     ? String.valueOf(Character.toUpperCase(c))
                     : String.valueOf(c);
-                Button k = makeKey(txt, "#1E293B", 1f, 44, 16f);
+                Button k = makeKey(txt, "#1E293B", 1f, keyHeightDp, 16f);
                 final String alt = (!numberMode && r == 0 && i < topAlt.length)
                     ? topAlt[i]
                     : (!numberMode && r == 1 && i < midAlt.length ? midAlt[i] : null);
-                k.setOnClickListener(v -> commitChar(txt, Character.isLetter(c)));
-                if (alt != null) {
-                    k.setOnLongClickListener(v -> {
-                        commitChar(alt, false);
+                k.setOnClickListener(v -> commitTextFast(v, txt, Character.isLetter(c)));
+                k.setOnLongClickListener(v -> {
+                    InputConnection ic = getCurrentInputConnection();
+                    if (!numberMode && ic != null && (c == 'a' || c == 'x' || c == 'c' || c == 'v')) {
+                        int id = (c == 'a') ? android.R.id.selectAll
+                            : (c == 'x') ? android.R.id.cut
+                            : (c == 'c') ? android.R.id.copy : android.R.id.paste;
+                        ic.performContextMenuAction(id);
                         return true;
-                    });
-                }
+                    }
+                    if (alt != null) {
+                        commitTextFast(v, alt, false);
+                        return true;
+                    }
+                    return false;
+                });
                 line.addView(k);
             }
-
-            if (r == 2) {
-                Button del = makeKey("⌫", "#991B1B", 1.4f, 44, 16f);
-                del.setOnClickListener(v -> {
-                    InputConnection ic = getCurrentInputConnection();
-                    if (ic != null) ic.deleteSurroundingText(1, 0);
-                    if (currentWord.length() > 0) {
-                        currentWord.deleteCharAt(currentWord.length() - 1);
-                    }
-                    sentenceMoodMode = false;
-                    refreshTopBar();
-                });
-                line.addView(del);
-            }
+            if (r == 2) line.addView(makeBackspaceKey());
             keyContainer.addView(line);
         }
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        addBottomRow();
+    }
 
-        Button mode = makeKey(numberMode ? "ABC" : "?123", "#334155", 1.25f, 42, 13f);
-        mode.setOnClickListener(v -> {
-            numberMode = !numberMode;
-            renderKeys();
-        });
-
-        Button emo = makeKey("😊", "#334155", 0.9f, 42, 15f);
-        emo.setOnClickListener(v -> {
-            emojiMode = true;
-            renderKeys();
-        });
-
-        Button comma = makeKey(",", "#1E293B", 0.8f, 42, 17f);
-        comma.setOnClickListener(v -> commitChar(",", false));
-
-        Button space = makeKey("◀  Space  ▶", "#334155", 2.9f, 42, 13f);
-        space.setOnTouchListener(new View.OnTouchListener() {
-            float startX;
-            boolean slid;
+    private void renderBanglaLayout() {
+        String[] rows = {
+            "অআইঈউঊঋএঐও",
+            "কখগঘঙচছজঝঞ",
+            "টঠডঢণতথদধন",
+            "পফবভমযরলশষসহািীুূেৈোৌ্"
+        };
+        for (int r = 0; r < rows.length; r++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (char c : rows[r].toCharArray()) {
+                final String s = String.valueOf(c);
+                Button k = makeKey(s, "#1E293B", 1f, Math.max(34, keyHeightDp - 6), 13f);
+                k.setOnClickListener(v -> commitTextFast(v, s, true));
+                line.addView(k);
+            }
+            if (r == 3) line.addView(makeBackspaceKey());
+            keyContainer.addView(line);
+        }
+        addBottomRow();
+    }
+    private Button makeBackspaceKey() {
+        Button del = makeKey("⌫", "#991B1B", 1.4f, keyHeightDp, 15f);
+        final Runnable repeat = new Runnable() {
+            @Override
+            public void run() {
+                deleteSmart();
+                handler.postDelayed(this, 65);
+            }
+        };
+        del.setOnTouchListener(new View.OnTouchListener() {
+            float sx;
+            boolean swiped;
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                    startX = e.getRawX();
-                    slid = false;
+                    sx = e.getRawX();
+                    swiped = false;
+                    handler.postDelayed(repeat, 340);
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                    float dx = e.getRawX() - startX;
-                    if (Math.abs(dx) > dp(16)) {
-                        moveCursor(dx > 0 ? 1 : -1);
-                        startX = e.getRawX();
-                        slid = true;
+                    if (sx - e.getRawX() > dp(24)) {
+                        swiped = true;
+                        handler.removeCallbacks(repeat);
+                        InputConnection ic = getCurrentInputConnection();
+                        if (ic != null) ic.deleteSurroundingText(6, 0);
+                        sx = e.getRawX();
                     }
                     return true;
                 }
-                if (e.getAction() == MotionEvent.ACTION_UP) {
-                    if (!slid) commitChar(" ", false);
+                if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    handler.removeCallbacks(repeat);
+                    if (!swiped) deleteSmart();
                     return true;
                 }
                 return false;
             }
         });
+        return del;
+    }
 
-        Button dot = makeKey(".", "#1E293B", 0.8f, 42, 17f);
-        dot.setOnClickListener(v -> commitChar(".", false));
-        dot.setOnLongClickListener(v -> {
-            commitChar("।", false);
+    private void addBottomRow() {
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button mode = makeKey(numberMode ? "ABC" : "?123", "#334155", 1.15f, 40, 12f);
+        mode.setOnClickListener(v -> {
+            numberMode = !numberMode;
+            renderPanel();
+        });
+        Button emo = makeKey("😊", "#334155", 0.85f, 40, 15f);
+        emo.setOnClickListener(v -> {
+            panelMode = 1;
+            renderPanel();
+        });
+        Button comma = makeKey(",", "#1E293B", 0.7f, 40, 16f);
+        comma.setOnClickListener(v -> commitTextFast(v, ",", false));
+
+        String langTag = (langMode == 0) ? "EN" : (langMode == 1 ? "অভ্র" : "বাংলা");
+        Button space = makeKey("◀ " + langTag + " ▶", "#334155", 2.7f, 40, 12f);
+        space.setOnTouchListener(new View.OnTouchListener() {
+            float sx;
+            boolean slid;
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    sx = e.getRawX();
+                    slid = false;
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    float dx = e.getRawX() - sx;
+                    if (Math.abs(dx) > dp(16)) {
+                        moveCursor(dx > 0 ? 1 : -1);
+                        sx = e.getRawX();
+                        slid = true;
+                    }
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_UP) {
+                    if (!slid) commitTextFast(v, " ", false);
+                    return true;
+                }
+                return false;
+            }
+        });
+        space.setOnLongClickListener(v -> {
+            langMode = (langMode + 1) % 3;
+            mem.edit().putInt("lang_mode", langMode).apply();
+            renderPanel();
             return true;
         });
 
-        Button enter = makeKey("↵", "#16A34A", 1.15f, 42, 17f);
-        enter.setOnClickListener(v -> commitChar("\n", false));
+        Button dot = makeKey(".", "#1E293B", 0.7f, 40, 16f);
+        dot.setOnClickListener(v -> commitTextFast(v, ".", false));
+        dot.setOnLongClickListener(v -> {
+            commitTextFast(v, "।", false);
+            return true;
+        });
+        Button enter = makeKey("↵", "#16A34A", 1.1f, 40, 16f);
+        enter.setOnClickListener(v -> commitTextFast(v, "\n", false));
 
         bottom.addView(mode);
         bottom.addView(emo);
@@ -333,104 +552,195 @@ public class BanglaKeyboardService extends InputMethodService {
         keyContainer.addView(bottom);
     }
 
-    private void refreshTopBar() {
-        topBar.removeAllViews();
+    private void renderEmojiPanel() {
+        String[] tabs = {"😊", "❤️", "👍", "🔥", "★"};
+        LinearLayout tabRow = new LinearLayout(this);
+        for (int i = 0; i < tabs.length; i++) {
+            final int ti = i;
+            Button tb = makeKey(tabs[i], emojiTab == i ? "#7C3AED" : "#334155", 1f, 32, 14f);
+            tb.setOnClickListener(v -> {
+                emojiTab = ti;
+                renderPanel();
+            });
+            tabRow.addView(tb);
+        }
+        keyContainer.addView(tabRow);
+
+        String[] packs = {
+            "😊😁😂🤣😃😄😅😆😉😋😎😍😘🥰😗😙😚🙂🤗🤩🤔🤨😐😑😶🙄😏😣😥😮🤐😯😪😫🥱😴😌😛😜😝🤤😒😓😔😕🙃🤑😲🙁😖😞😟😤😢😭😦😧😨😩🤯😬😰😱🥵🥶😳🤪😵😡😠🤬😷🤒🤕🤢🤮🤧😇🥳🥺🤠🤡",
+            "❤️🧡💛💚💙💜🖤🤍🤎💔❣️💕💞💓💗💖💘💝💟💌🫂💑💏🌹🌷🌺🌸🌼🌻💐",
+            "👍👎👌🤌🤏✌️🤞🤟🤘🤙👈👉👆🖕👇☝️👏🙌👐🤲🤝🙏✍️💪🦵🦶👀🧠",
+            "🔥✨🌟💫⭐⚡💥🎉🎊🎈🎁🎂🍰🍕🍔🍟🍜☕🍵🥤🚗✈️🚀⚽🏏🎮🎵🎶",
+            mem.getString("custom_emojis", "🙂😊❤️🔥🎉")
+        };
+        ScrollView sv = new ScrollView(this);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        List<String> list = new ArrayList<>();
+        String src = packs[emojiTab];
+        for (int i = 0; i < src.length(); ) {
+            int cp = src.codePointAt(i);
+            int next = i + Character.charCount(cp);
+            while (next < src.length() && (src.codePointAt(next) == 0xFE0F || src.codePointAt(next) == 0x200D)) {
+                next += Character.charCount(src.codePointAt(next));
+                if (next < src.length() && src.codePointAt(next - 1) == 0x200D) {
+                    next += Character.charCount(src.codePointAt(next));
+                }
+            }
+            list.add(src.substring(i, next));
+            i = next;
+        }
+        for (int i = 0; i < list.size(); i += 8) {
+            LinearLayout row = new LinearLayout(this);
+            for (int j = 0; j < 8; j++) {
+                if (i + j < list.size()) {
+                    final String em = list.get(i + j);
+                    Button b = makeKey(em, "#1E293B", 1f, 38, 17f);
+                    b.setOnClickListener(v -> commitTextFast(v, em, false));
+                    row.addView(b);
+                } else {
+                    row.addView(makeKey("", "#0F172A", 1f, 38, 10f));
+                }
+            }
+            grid.addView(row);
+        }
+        sv.addView(grid);
+        keyContainer.addView(sv, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(145)));
+
+        LinearLayout foot = new LinearLayout(this);
+        Button abc = makeKey("ABC", "#334155", 1.5f, 36, 13f);
+        abc.setOnClickListener(v -> {
+            panelMode = 0;
+            renderPanel();
+        });
+        foot.addView(abc);
+        foot.addView(makeBackspaceKey());
+        keyContainer.addView(foot);
+    }
+    private void renderSettingsPanel() {
+        LinearLayout r1 = new LinearLayout(this);
+        Button minus = makeKey("Height -", "#334155", 1f, 38, 12f);
+        Button plus = makeKey("Height +", "#334155", 1f, 38, 12f);
+        minus.setOnClickListener(v -> {
+            keyHeightDp = Math.max(34, keyHeightDp - 4);
+            mem.edit().putInt("key_h", keyHeightDp).apply();
+            Toast.makeText(this, "Height: " + keyHeightDp, Toast.LENGTH_SHORT).show();
+        });
+        plus.setOnClickListener(v -> {
+            keyHeightDp = Math.min(58, keyHeightDp + 4);
+            mem.edit().putInt("key_h", keyHeightDp).apply();
+            Toast.makeText(this, "Height: " + keyHeightDp, Toast.LENGTH_SHORT).show();
+        });
+        r1.addView(minus);
+        r1.addView(plus);
+        keyContainer.addView(r1);
+
+        LinearLayout r2 = new LinearLayout(this);
+        Button voice = makeKey("Bangla Voice App", "#0284C7", 1f, 38, 12f);
+        voice.setOnClickListener(v -> {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        });
+        Button back = makeKey("Done", "#16A34A", 1f, 38, 12f);
+        back.setOnClickListener(v -> {
+            panelMode = 0;
+            renderPanel();
+        });
+        r2.addView(voice);
+        r2.addView(back);
+        keyContainer.addView(r2);
+
+        EditText packInput = new EditText(this);
+        packInput.setHint("Paste emojis here...");
+        packInput.setTextColor(Color.WHITE);
+        packInput.setHintTextColor(Color.GRAY);
+        keyContainer.addView(packInput);
+
+        LinearLayout r3 = new LinearLayout(this);
+        Button savePack = makeKey("Import Emojis (★)", "#7C3AED", 1f, 36, 12f);
+        savePack.setOnClickListener(v -> {
+            String txt = packInput.getText().toString().trim();
+            if (!txt.isEmpty()) {
+                mem.edit().putString("custom_emojis", txt).apply();
+                Toast.makeText(this, "Saved to ★ tab", Toast.LENGTH_SHORT).show();
+            }
+        });
+        r3.addView(savePack);
+        keyContainer.addView(r3);
+    }
+
+    private void updateSuggestions() {
+        for (int i = 0; i < 3; i++) {
+            sugWords[i] = "";
+            sugReplace[i] = 0;
+            sugBtns[i].setText("");
+        }
         String typed = currentWord.toString();
+        List<String> out = new ArrayList<>();
+        int rep = typed.length();
 
         if (sentenceMoodMode) {
             InputConnection ic = getCurrentInputConnection();
-            String before = (ic != null && ic.getTextBeforeCursor(120, 0) != null)
-                ? ic.getTextBeforeCursor(120, 0).toString().toLowerCase()
-                : "";
-            int cut = Math.max(
-                before.lastIndexOf('.', Math.max(0, before.length() - 2)),
-                before.lastIndexOf('।', Math.max(0, before.length() - 2))
-            );
-            String s = (cut >= 0) ? before.substring(cut + 1) : before;
-            String[] picks = s.contains("?") || s.contains("kmn") || s.contains("কেমন")
+            String bf = (ic != null && ic.getTextBeforeCursor(120, 0) != null)
+                ? ic.getTextBeforeCursor(120, 0).toString().toLowerCase() : "";
+            String[] picks = (bf.contains("?") || bf.contains("kmn") || bf.contains("কেমন"))
                 ? new String[]{"🤔", "😊", "কী খবর?"}
-                : (s.contains("kharap") || s.contains("dukkho") || s.contains("মন খারাপ")
+                : (bf.contains("kharap") || bf.contains("dukkho") || bf.contains("মন খারাপ"))
                     ? new String[]{"😔", "🫂", "মন খারাপ করো না"}
-                    : (s.contains("love") || s.contains("valo") || s.contains("ভালোবাস")
-                        ? new String[]{"❤️", "🥰", "😊"}
-                        : new String[]{"😊", "😂", "❤️"}));
-            for (String p : picks) addSuggestChip(p, 0, null);
-            return;
-        }
-
-        if (typed.isEmpty() && lastCommittedWord.isEmpty()) {
-            Button drawBtn = makeKey("Draw", "#7C3AED", 1.1f, 30, 12f);
-            Button leftBtn = makeKey("◀", "#334155", 0.7f, 30, 12f);
-            Button rightBtn = makeKey("▶", "#334155", 0.7f, 30, 12f);
-            Button voiceBtn = makeKey("Voice", "#0284C7", 1.1f, 30, 12f);
-            drawBtn.setOnClickListener(v -> openDrawOverlay());
-            leftBtn.setOnClickListener(v -> moveCursor(-1));
-            rightBtn.setOnClickListener(v -> moveCursor(1));
-            voiceBtn.setOnClickListener(v -> {
-                Intent i = new Intent(this, MainActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-            });
-            topBar.addView(drawBtn);
-            topBar.addView(leftBtn);
-            topBar.addView(rightBtn);
-            topBar.addView(voiceBtn);
-            return;
-        }
-
-        List<String> list = new ArrayList<>();
-        if (!typed.isEmpty()) {
-            String sc = shortcuts.get(typed);
-            if (sc != null) list.add(sc);
-            for (String k : mem.getAll().keySet()) {
-                if (k.startsWith("w_") && list.size() < 3) {
-                    String w = k.substring(2);
-                    String disp = mem.getString("v_" + w, w);
-                    if (!w.equals(typed) && editDistance(typed, w) <= 1 && !list.contains(disp)) {
-                        list.add(disp);
-                    }
+                    : new String[]{"😊", "😂", "❤️"};
+            out.addAll(Arrays.asList(picks));
+            rep = 0;
+        } else if (!typed.isEmpty()) {
+            if (langMode == 1 && phonetic.containsKey(typed)) out.add(phonetic.get(typed));
+            if (shortcuts.containsKey(typed)) out.add(shortcuts.get(typed));
+            for (String k : learnedDisp.keySet()) {
+                if (out.size() < 3 && (k.startsWith(typed) || editDist(typed, k) <= 1)) {
+                    String d = learnedDisp.get(k);
+                    if (!d.equalsIgnoreCase(typed) && !out.contains(d)) out.add(d);
                 }
             }
-        } else {
-            String nexts = mem.getString("n_" + lastCommittedWord.toLowerCase(), "");
-            for (String s : nexts.split("\\|")) {
-                if (!s.isEmpty() && list.size() < 3) list.add(s);
+            for (String w : enDict) {
+                if (out.size() < 3 && (w.startsWith(typed) || (typed.length() >= 3 && editDist(typed, w) <= 1))) {
+                    if (!out.contains(w)) out.add(w);
+                }
             }
+        } else if (!lastWord.isEmpty()) {
+            List<String> nx = nextMap.get(lastWord.toLowerCase());
+            if (nx != null) out.addAll(nx);
+            rep = 0;
         }
 
-        if (list.isEmpty()) {
-            Button drawBtn = makeKey("Draw", "#7C3AED", 1f, 30, 12f);
-            drawBtn.setOnClickListener(v -> openDrawOverlay());
-            topBar.addView(drawBtn);
-            return;
-        }
-        for (String s : list) {
-            addSuggestChip(s, typed.length(), s);
+        for (int i = 0; i < Math.min(3, out.size()); i++) {
+            sugWords[i] = out.get(i);
+            sugReplace[i] = rep;
+            sugBtns[i].setText(out.get(i));
         }
     }
 
-    private void addSuggestChip(String label, int replaceLen, String deletableWord) {
-        Button b = makeKey(label, "#1E293B", 1f, 30, 14f);
-        b.setOnClickListener(v -> {
-            InputConnection ic = getCurrentInputConnection();
-            if (ic == null) return;
-            if (replaceLen > 0) ic.deleteSurroundingText(replaceLen, 0);
-            ic.commitText(label + " ", 1);
-            currentWord.setLength(0);
-            sentenceMoodMode = false;
-            recordWord(label);
-            refreshTopBar();
-        });
-        if (deletableWord != null) {
-            b.setOnLongClickListener(v -> {
-                String k = deletableWord.toLowerCase();
-                mem.edit().remove("w_" + k).remove("v_" + k).apply();
-                Toast.makeText(this, "Deleted: " + deletableWord, Toast.LENGTH_SHORT).show();
-                refreshTopBar();
-                return true;
-            });
-        }
-        topBar.addView(b);
+    private void applySuggestion(int idx) {
+        String w = sugWords[idx];
+        if (w == null || w.isEmpty()) return;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        if (sugReplace[idx] > 0) ic.deleteSurroundingText(sugReplace[idx], 0);
+        ic.commitText(w + " ", 1);
+        currentWord.setLength(0);
+        sentenceMoodMode = false;
+        recordWord(w);
+        updateSuggestions();
+    }
+
+    private boolean deleteSuggestion(int idx) {
+        String w = sugWords[idx];
+        if (w == null || w.isEmpty()) return false;
+        String k = w.toLowerCase();
+        learnedDisp.remove(k);
+        mem.edit().remove("v_" + k).apply();
+        Toast.makeText(this, "Deleted: " + w, Toast.LENGTH_SHORT).show();
+        updateSuggestions();
+        return true;
     }
 
     private void moveCursor(int delta) {
@@ -438,12 +748,12 @@ public class BanglaKeyboardService extends InputMethodService {
         if (ic == null) return;
         CharSequence before = ic.getTextBeforeCursor(200, 0);
         int pos = (before != null) ? before.length() : 0;
-        int next = Math.max(0, pos + delta);
-        ic.setSelection(next, next);
+        ic.setSelection(Math.max(0, pos + delta), Math.max(0, pos + delta));
     }
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
         if (drawOverlay != null) drawOverlay.hide();
         super.onDestroy();
     }
