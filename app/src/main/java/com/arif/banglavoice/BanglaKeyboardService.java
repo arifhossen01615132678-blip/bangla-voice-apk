@@ -16,11 +16,14 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,11 +34,16 @@ import java.util.Map;
 public class BanglaKeyboardService extends InputMethodService {
     private FloatingDrawOverlay drawOverlay;
     private LinearLayout keyContainer;
+    private PopupWindow previewPop;
+    private TextView previewText;
     private final Button[] sugBtns = new Button[3];
     private final String[] sugWords = {"", "", ""};
     private final int[] sugReplace = {0, 0, 0};
     private SharedPreferences mem;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable hidePreview = () -> {
+        if (previewPop != null && previewPop.isShowing()) previewPop.dismiss();
+    };
 
     private int langMode = 0;
     private int panelMode = 0;
@@ -79,6 +87,40 @@ public class BanglaKeyboardService extends InputMethodService {
         drawPreferred = mem.getBoolean("draw_pref", false);
         loadStaticMaps();
         loadMemoryCache();
+        initPreviewPopup();
+    }
+
+    private void initPreviewPopup() {
+        previewText = new TextView(this);
+        previewText.setTextColor(Color.WHITE);
+        previewText.setTextSize(26f);
+        previewText.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#334155"));
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), Color.parseColor("#00E5FF"));
+        previewText.setBackground(bg);
+        previewPop = new PopupWindow(previewText, dp(52), dp(56), false);
+        previewPop.setTouchable(false);
+    }
+
+    private void showKeyPreview(View anchor, String label) {
+        if (previewPop == null || anchor == null || label.isEmpty()) return;
+        handler.removeCallbacks(hidePreview);
+        previewText.setText(label);
+        int[] loc = new int[2];
+        anchor.getLocationInWindow(loc);
+        int x = loc[0] + (anchor.getWidth() - dp(52)) / 2;
+        int y = loc[1] - dp(62);
+        try {
+            if (previewPop.isShowing()) {
+                previewPop.update(x, y, dp(52), dp(56));
+            } else {
+                previewPop.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y);
+            }
+            handler.postDelayed(hidePreview, 170);
+        } catch (Exception ignored) {
+        }
     }
 
     private void loadStaticMaps() {
@@ -125,6 +167,23 @@ public class BanglaKeyboardService extends InputMethodService {
         phonetic.put("bari", "বাড়ি");
     }
 
+    private String toBanglaPhonetic(String s) {
+        String low = s.toLowerCase();
+        if (phonetic.containsKey(low)) return phonetic.get(low);
+        return low
+            .replace("kh", "খ").replace("gh", "ঘ").replace("ch", "ছ")
+            .replace("jh", "ঝ").replace("th", "থ").replace("dh", "ধ")
+            .replace("ph", "ফ").replace("bh", "ভ").replace("sh", "শ")
+            .replace("ng", "ং").replace("k", "ক").replace("g", "গ")
+            .replace("c", "চ").replace("j", "জ").replace("t", "ত")
+            .replace("d", "দ").replace("n", "ন").replace("p", "প")
+            .replace("f", "ফ").replace("b", "ব").replace("v", "ভ")
+            .replace("m", "ম").replace("y", "য়").replace("r", "র")
+            .replace("l", "ল").replace("s", "স").replace("h", "হ")
+            .replace("a", "া").replace("i", "ি").replace("u", "ু")
+            .replace("e", "ে").replace("o", "ো");
+    }
+
     private void loadMemoryCache() {
         learnedDisp.clear();
         nextMap.clear();
@@ -164,7 +223,7 @@ public class BanglaKeyboardService extends InputMethodService {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setPadding(0, dp(1), 0, dp(3));
 
-        Button drawBtn = makeKey("✎", "#7C3AED", 0.65f, 32, 14f);
+        Button drawBtn = makeKey("✎", "#7C3AED", 0.6f, 32, 14f);
         drawBtn.setOnClickListener(v -> {
             drawPreferred = true;
             mem.edit().putBoolean("draw_pref", true).apply();
@@ -174,14 +233,43 @@ public class BanglaKeyboardService extends InputMethodService {
 
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            Button sb = makeKey("", "#1E293B", 1.15f, 32, 13f);
+            Button sb = makeKey("", "#1E293B", 1.1f, 32, 13f);
             sb.setOnClickListener(v -> applySuggestion(idx));
             sb.setOnLongClickListener(v -> deleteSuggestion(idx));
             sugBtns[i] = sb;
             topBar.addView(sb);
         }
 
-        Button setBtn = makeKey("⚙", "#334155", 0.65f, 32, 14f);
+        Button dragH = makeKey("↕", "#334155", 0.55f, 32, 14f);
+        dragH.setOnTouchListener(new View.OnTouchListener() {
+            float startY;
+            int startH;
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    startY = e.getRawY();
+                    startH = keyHeightDp;
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    int deltaDp = Math.round((startY - e.getRawY()) / getResources().getDisplayMetrics().density / 4f);
+                    int next = Math.max(32, Math.min(68, startH + deltaDp));
+                    if (next != keyHeightDp) {
+                        keyHeightDp = next;
+                        renderPanel();
+                    }
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_UP) {
+                    mem.edit().putInt("key_h", keyHeightDp).apply();
+                    return true;
+                }
+                return false;
+            }
+        });
+        topBar.addView(dragH);
+
+        Button setBtn = makeKey("⚙", "#334155", 0.55f, 32, 14f);
         setBtn.setOnClickListener(v -> {
             panelMode = (panelMode == 2) ? 0 : 2;
             renderPanel();
@@ -201,7 +289,7 @@ public class BanglaKeyboardService extends InputMethodService {
     }
 
     @Override
-    public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
+    public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         styleNavBar();
         if (drawPreferred && Settings.canDrawOverlays(this)) {
@@ -211,13 +299,13 @@ public class BanglaKeyboardService extends InputMethodService {
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
-        if (drawOverlay != null) drawOverlay.hide();
+        if (!drawPreferred && drawOverlay != null) drawOverlay.hide();
         super.onFinishInputView(finishingInput);
     }
 
     @Override
     public void onWindowHidden() {
-        if (drawOverlay != null) drawOverlay.hide();
+        if (!drawPreferred && drawOverlay != null) drawOverlay.hide();
         super.onWindowHidden();
     }
 
@@ -249,6 +337,8 @@ public class BanglaKeyboardService extends InputMethodService {
 
                 @Override
                 public void onCloseOverlay() {
+                    drawPreferred = false;
+                    mem.edit().putBoolean("draw_pref", false).apply();
                     requestHideSelf(0);
                 }
             });
@@ -315,8 +405,11 @@ public class BanglaKeyboardService extends InputMethodService {
         return b;
     }
 
-    private void commitTextFast(View v, String txt, boolean isWordChar) {
-        if (v != null) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+    private void commitTextFast(View v, String txt, boolean isWordChar, boolean showPop) {
+        if (v != null) {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (showPop) showKeyPreview(v, txt);
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.commitText(txt, 1);
         sentenceMoodMode = false;
@@ -324,7 +417,17 @@ public class BanglaKeyboardService extends InputMethodService {
             currentWord.append(txt.toLowerCase());
         } else {
             if (currentWord.length() > 0) {
-                recordWord(currentWord.toString());
+                String raw = currentWord.toString();
+                if (langMode == 1) {
+                    String bn = toBanglaPhonetic(raw);
+                    if (ic != null && !bn.equals(raw)) {
+                        ic.deleteSurroundingText(raw.length() + 1, 0);
+                        ic.commitText(bn + txt, 1);
+                    }
+                    recordWord(bn);
+                } else {
+                    recordWord(raw);
+                }
                 currentWord.setLength(0);
             }
             if (".".equals(txt) || "।".equals(txt) || "?".equals(txt) || "!".equals(txt)) {
@@ -343,9 +446,7 @@ public class BanglaKeyboardService extends InputMethodService {
             currentWord.setLength(0);
         } else {
             ic.deleteSurroundingText(1, 0);
-            if (currentWord.length() > 0) {
-                currentWord.deleteCharAt(currentWord.length() - 1);
-            }
+            if (currentWord.length() > 0) currentWord.deleteCharAt(currentWord.length() - 1);
         }
         sentenceMoodMode = false;
         updateSuggestions();
@@ -365,18 +466,15 @@ public class BanglaKeyboardService extends InputMethodService {
             renderBanglaLayout();
             return;
         }
-
         String[] rows = numberMode
             ? new String[]{"1234567890", "@#৳%&-+()/", "*\"':;!?।"}
             : new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
         String[] topAlt = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
         String[] midAlt = {"@", "#", "&", "*", "-", "+", "!", "?", "(", ")"};
-
         for (int r = 0; r < rows.length; r++) {
             LinearLayout line = new LinearLayout(this);
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(Gravity.CENTER);
-
             if (r == 2 && !numberMode) {
                 Button shift = makeKey(upperMode ? "⬆" : "⇧", "#334155", 1.3f, keyHeightDp, 15f);
                 shift.setOnClickListener(v -> {
@@ -385,18 +483,15 @@ public class BanglaKeyboardService extends InputMethodService {
                 });
                 line.addView(shift);
             }
-
             char[] chars = rows[r].toCharArray();
             for (int i = 0; i < chars.length; i++) {
                 final char c = chars[i];
                 final String txt = (!numberMode && upperMode)
-                    ? String.valueOf(Character.toUpperCase(c))
-                    : String.valueOf(c);
+                    ? String.valueOf(Character.toUpperCase(c)) : String.valueOf(c);
                 Button k = makeKey(txt, "#1E293B", 1f, keyHeightDp, 16f);
                 final String alt = (!numberMode && r == 0 && i < topAlt.length)
-                    ? topAlt[i]
-                    : (!numberMode && r == 1 && i < midAlt.length ? midAlt[i] : null);
-                k.setOnClickListener(v -> commitTextFast(v, txt, Character.isLetter(c)));
+                    ? topAlt[i] : (!numberMode && r == 1 && i < midAlt.length ? midAlt[i] : null);
+                k.setOnClickListener(v -> commitTextFast(v, txt, Character.isLetter(c), true));
                 k.setOnLongClickListener(v -> {
                     InputConnection ic = getCurrentInputConnection();
                     if (!numberMode && ic != null && (c == 'a' || c == 'x' || c == 'c' || c == 'v')) {
@@ -407,7 +502,7 @@ public class BanglaKeyboardService extends InputMethodService {
                         return true;
                     }
                     if (alt != null) {
-                        commitTextFast(v, alt, false);
+                        commitTextFast(v, alt, false, true);
                         return true;
                     }
                     return false;
@@ -432,8 +527,8 @@ public class BanglaKeyboardService extends InputMethodService {
             line.setOrientation(LinearLayout.HORIZONTAL);
             for (char c : rows[r].toCharArray()) {
                 final String s = String.valueOf(c);
-                Button k = makeKey(s, "#1E293B", 1f, Math.max(34, keyHeightDp - 6), 13f);
-                k.setOnClickListener(v -> commitTextFast(v, s, true));
+                Button k = makeKey(s, "#1E293B", 1f, Math.max(32, keyHeightDp - 6), 13f);
+                k.setOnClickListener(v -> commitTextFast(v, s, true, true));
                 line.addView(k);
             }
             if (r == 3) line.addView(makeBackspaceKey());
@@ -485,7 +580,6 @@ public class BanglaKeyboardService extends InputMethodService {
     private void addBottomRow() {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
-
         Button mode = makeKey(numberMode ? "ABC" : "?123", "#334155", 1.15f, 40, 12f);
         mode.setOnClickListener(v -> {
             numberMode = !numberMode;
@@ -497,7 +591,7 @@ public class BanglaKeyboardService extends InputMethodService {
             renderPanel();
         });
         Button comma = makeKey(",", "#1E293B", 0.7f, 40, 16f);
-        comma.setOnClickListener(v -> commitTextFast(v, ",", false));
+        comma.setOnClickListener(v -> commitTextFast(v, ",", false, true));
 
         String langTag = (langMode == 0) ? "EN" : (langMode == 1 ? "অভ্র" : "বাংলা");
         Button space = makeKey("◀ " + langTag + " ▶", "#334155", 2.7f, 40, 12f);
@@ -521,7 +615,7 @@ public class BanglaKeyboardService extends InputMethodService {
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
-                    if (!slid) commitTextFast(v, " ", false);
+                    if (!slid) commitTextFast(v, " ", false, false);
                     return true;
                 }
                 return false;
@@ -535,13 +629,13 @@ public class BanglaKeyboardService extends InputMethodService {
         });
 
         Button dot = makeKey(".", "#1E293B", 0.7f, 40, 16f);
-        dot.setOnClickListener(v -> commitTextFast(v, ".", false));
+        dot.setOnClickListener(v -> commitTextFast(v, ".", false, true));
         dot.setOnLongClickListener(v -> {
-            commitTextFast(v, "।", false);
+            commitTextFast(v, "।", false, true);
             return true;
         });
         Button enter = makeKey("↵", "#16A34A", 1.1f, 40, 16f);
-        enter.setOnClickListener(v -> commitTextFast(v, "\n", false));
+        enter.setOnClickListener(v -> commitTextFast(v, "\n", false, false));
 
         bottom.addView(mode);
         bottom.addView(emo);
@@ -551,7 +645,6 @@ public class BanglaKeyboardService extends InputMethodService {
         bottom.addView(enter);
         keyContainer.addView(bottom);
     }
-
     private void renderEmojiPanel() {
         String[] tabs = {"😊", "❤️", "👍", "🔥", "★"};
         LinearLayout tabRow = new LinearLayout(this);
@@ -565,7 +658,6 @@ public class BanglaKeyboardService extends InputMethodService {
             tabRow.addView(tb);
         }
         keyContainer.addView(tabRow);
-
         String[] packs = {
             "😊😁😂🤣😃😄😅😆😉😋😎😍😘🥰😗😙😚🙂🤗🤩🤔🤨😐😑😶🙄😏😣😥😮🤐😯😪😫🥱😴😌😛😜😝🤤😒😓😔😕🙃🤑😲🙁😖😞😟😤😢😭😦😧😨😩🤯😬😰😱🥵🥶😳🤪😵😡😠🤬😷🤒🤕🤢🤮🤧😇🥳🥺🤠🤡",
             "❤️🧡💛💚💙💜🖤🤍🤎💔❣️💕💞💓💗💖💘💝💟💌🫂💑💏🌹🌷🌺🌸🌼🌻💐",
@@ -596,7 +688,7 @@ public class BanglaKeyboardService extends InputMethodService {
                 if (i + j < list.size()) {
                     final String em = list.get(i + j);
                     Button b = makeKey(em, "#1E293B", 1f, 38, 17f);
-                    b.setOnClickListener(v -> commitTextFast(v, em, false));
+                    b.setOnClickListener(v -> commitTextFast(v, em, false, false));
                     row.addView(b);
                 } else {
                     row.addView(makeKey("", "#0F172A", 1f, 38, 10f));
@@ -607,7 +699,6 @@ public class BanglaKeyboardService extends InputMethodService {
         sv.addView(grid);
         keyContainer.addView(sv, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(145)));
-
         LinearLayout foot = new LinearLayout(this);
         Button abc = makeKey("ABC", "#334155", 1.5f, 36, 13f);
         abc.setOnClickListener(v -> {
@@ -618,39 +709,30 @@ public class BanglaKeyboardService extends InputMethodService {
         foot.addView(makeBackspaceKey());
         keyContainer.addView(foot);
     }
+
     private void renderSettingsPanel() {
         LinearLayout r1 = new LinearLayout(this);
-        Button minus = makeKey("Height -", "#334155", 1f, 38, 12f);
-        Button plus = makeKey("Height +", "#334155", 1f, 38, 12f);
-        minus.setOnClickListener(v -> {
-            keyHeightDp = Math.max(34, keyHeightDp - 4);
-            mem.edit().putInt("key_h", keyHeightDp).apply();
-            Toast.makeText(this, "Height: " + keyHeightDp, Toast.LENGTH_SHORT).show();
+        Button langBtn = makeKey("Mode: " + (langMode == 0 ? "EN" : (langMode == 1 ? "অভ্র" : "বাংলা")), "#7C3AED", 1f, 38, 12f);
+        langBtn.setOnClickListener(v -> {
+            langMode = (langMode + 1) % 3;
+            mem.edit().putInt("lang_mode", langMode).apply();
+            renderPanel();
         });
-        plus.setOnClickListener(v -> {
-            keyHeightDp = Math.min(58, keyHeightDp + 4);
-            mem.edit().putInt("key_h", keyHeightDp).apply();
-            Toast.makeText(this, "Height: " + keyHeightDp, Toast.LENGTH_SHORT).show();
-        });
-        r1.addView(minus);
-        r1.addView(plus);
-        keyContainer.addView(r1);
-
-        LinearLayout r2 = new LinearLayout(this);
-        Button voice = makeKey("Bangla Voice App", "#0284C7", 1f, 38, 12f);
+        Button voice = makeKey("Voice App", "#0284C7", 1f, 38, 12f);
         voice.setOnClickListener(v -> {
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         });
-        Button back = makeKey("Done", "#16A34A", 1f, 38, 12f);
+        Button back = makeKey("Done", "#16A34A", 0.8f, 38, 12f);
         back.setOnClickListener(v -> {
             panelMode = 0;
             renderPanel();
         });
-        r2.addView(voice);
-        r2.addView(back);
-        keyContainer.addView(r2);
+        r1.addView(langBtn);
+        r1.addView(voice);
+        r1.addView(back);
+        keyContainer.addView(r1);
 
         EditText packInput = new EditText(this);
         packInput.setHint("Paste emojis here...");
@@ -658,7 +740,7 @@ public class BanglaKeyboardService extends InputMethodService {
         packInput.setHintTextColor(Color.GRAY);
         keyContainer.addView(packInput);
 
-        LinearLayout r3 = new LinearLayout(this);
+        LinearLayout r2 = new LinearLayout(this);
         Button savePack = makeKey("Import Emojis (★)", "#7C3AED", 1f, 36, 12f);
         savePack.setOnClickListener(v -> {
             String txt = packInput.getText().toString().trim();
@@ -667,8 +749,8 @@ public class BanglaKeyboardService extends InputMethodService {
                 Toast.makeText(this, "Saved to ★ tab", Toast.LENGTH_SHORT).show();
             }
         });
-        r3.addView(savePack);
-        keyContainer.addView(r3);
+        r2.addView(savePack);
+        keyContainer.addView(r2);
     }
 
     private void updateSuggestions() {
@@ -680,7 +762,6 @@ public class BanglaKeyboardService extends InputMethodService {
         String typed = currentWord.toString();
         List<String> out = new ArrayList<>();
         int rep = typed.length();
-
         if (sentenceMoodMode) {
             InputConnection ic = getCurrentInputConnection();
             String bf = (ic != null && ic.getTextBeforeCursor(120, 0) != null)
@@ -693,8 +774,8 @@ public class BanglaKeyboardService extends InputMethodService {
             out.addAll(Arrays.asList(picks));
             rep = 0;
         } else if (!typed.isEmpty()) {
-            if (langMode == 1 && phonetic.containsKey(typed)) out.add(phonetic.get(typed));
-            if (shortcuts.containsKey(typed)) out.add(shortcuts.get(typed));
+            if (langMode == 1) out.add(toBanglaPhonetic(typed));
+            if (shortcuts.containsKey(typed) && !out.contains(shortcuts.get(typed))) out.add(shortcuts.get(typed));
             for (String k : learnedDisp.keySet()) {
                 if (out.size() < 3 && (k.startsWith(typed) || editDist(typed, k) <= 1)) {
                     String d = learnedDisp.get(k);
@@ -711,7 +792,6 @@ public class BanglaKeyboardService extends InputMethodService {
             if (nx != null) out.addAll(nx);
             rep = 0;
         }
-
         for (int i = 0; i < Math.min(3, out.size()); i++) {
             sugWords[i] = out.get(i);
             sugReplace[i] = rep;
@@ -754,6 +834,7 @@ public class BanglaKeyboardService extends InputMethodService {
     @Override
     public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (previewPop != null && previewPop.isShowing()) previewPop.dismiss();
         if (drawOverlay != null) drawOverlay.hide();
         super.onDestroy();
     }
