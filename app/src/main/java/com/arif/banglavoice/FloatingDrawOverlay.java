@@ -29,7 +29,8 @@ import java.util.List;
 public class FloatingDrawOverlay {
     public interface Listener {
         void onCommitWord(String word, boolean addSpace);
-        void onRequestKeyboard();
+        void onSwitchToTyping();
+        void onCloseOverlay();
     }
 
     private final Context ctx;
@@ -39,11 +40,14 @@ public class FloatingDrawOverlay {
     private LinearLayout root;
     private WindowManager.LayoutParams params;
     private DrawPad pad;
-    private LinearLayout suggestBar;
+    private final Button[] sugBtns = new Button[3];
+    private final List<String> candidates = new ArrayList<>();
     private DigitalInkRecognizer bnRec;
     private DigitalInkRecognizer enRec;
+    private boolean letterMode = false;
     private int colorIdx = 0;
     private int widthIdx = 1;
+    private long lastUpTime = 0L;
     private final int[] inkColors = {
         Color.parseColor("#00E5FF"),
         Color.parseColor("#F472B6"),
@@ -51,13 +55,13 @@ public class FloatingDrawOverlay {
         Color.parseColor("#4ADE80")
     };
     private final float[] inkWidths = {6f, 10f, 15f};
-    private final List<String> candidates = new ArrayList<>();
 
     public FloatingDrawOverlay(Context ctx, Listener listener) {
         this.ctx = ctx;
         this.listener = listener;
         this.wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
         this.prefs = ctx.getSharedPreferences("draw_overlay_prefs", Context.MODE_PRIVATE);
+        this.letterMode = prefs.getBoolean("letter_mode", false);
         bnRec = initModel("bn");
         enRec = initModel("en");
         buildView();
@@ -84,15 +88,15 @@ public class FloatingDrawOverlay {
         }
     }
 
-    private Button chip(String text, int bgColor, float textSp) {
+    private Button iconBtn(String glyph, String bgHex, float sp) {
         Button b = new Button(ctx);
-        b.setText(text);
+        b.setText(glyph);
         b.setAllCaps(false);
-        b.setTextSize(textSp);
+        b.setTextSize(sp);
         b.setTextColor(Color.WHITE);
-        b.setPadding(dp(2), 0, dp(2), 0);
+        b.setPadding(0, 0, 0, 0);
         GradientDrawable g = new GradientDrawable();
-        g.setColor(bgColor);
+        g.setColor(Color.parseColor(bgHex));
         g.setCornerRadius(dp(7));
         b.setBackground(g);
         return b;
@@ -106,60 +110,82 @@ public class FloatingDrawOverlay {
         border.setStroke(dp(2), Color.parseColor("#00E5FF"));
         root.setBackground(border);
 
-        suggestBar = new LinearLayout(ctx);
-        suggestBar.setOrientation(LinearLayout.HORIZONTAL);
-        suggestBar.setPadding(dp(4), dp(3), dp(4), dp(2));
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.HORIZONTAL);
 
         pad = new DrawPad(ctx);
 
-        LinearLayout bottom = new LinearLayout(ctx);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
-        bottom.setPadding(dp(3), dp(2), dp(3), dp(4));
+        LinearLayout rightCol = new LinearLayout(ctx);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setPadding(dp(2), dp(3), dp(3), dp(2));
 
-        Button moveBtn = chip("Move", Color.parseColor("#880F172A"), 11f);
-        Button undoBtn = chip("Undo", Color.parseColor("#88475569"), 11f);
-        Button colorBtn = chip("Clr", Color.parseColor("#880284C7"), 11f);
-        Button sizeBtn = chip("Sz", Color.parseColor("#88334155"), 11f);
-        Button doneBtn = chip("Done", Color.parseColor("#AA16A34A"), 11f);
-        Button kbBtn = chip("⌨", Color.parseColor("#887C3AED"), 12f);
-        Button closeBtn = chip("X", Color.parseColor("#AA991B1B"), 11f);
-        Button resizeBtn = chip("↘", Color.parseColor("#AA0284C7"), 12f);
+        Button modeBtn = iconBtn(letterMode ? "L" : "W", "#997C3AED", 12f);
+        Button doneBtn = iconBtn("✓", "#AA16A34A", 14f);
+        Button undoBtn = iconBtn("↩", "#99475569", 13f);
+        Button kbBtn = iconBtn("⌨", "#990284C7", 13f);
+        Button moveBtn = iconBtn("✥", "#990F172A", 13f);
+        Button colorBtn = iconBtn("●", "#990284C7", 13f);
+        Button sizeBtn = iconBtn("━", "#99334155", 13f);
+        Button closeBtn = iconBtn("✕", "#AA991B1B", 12f);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(32), 1f);
-        lp.setMargins(dp(1), 0, dp(1), 0);
-        bottom.addView(moveBtn, lp);
-        bottom.addView(undoBtn, lp);
-        bottom.addView(colorBtn, lp);
-        bottom.addView(sizeBtn, lp);
-        bottom.addView(doneBtn, lp);
-        bottom.addView(kbBtn, lp);
-        bottom.addView(closeBtn, lp);
-        bottom.addView(resizeBtn, lp);
+        Button[] colBtns = {modeBtn, doneBtn, undoBtn, kbBtn, moveBtn, colorBtn, sizeBtn, closeBtn};
+        for (Button b : colBtns) {
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            );
+            clp.setMargins(0, dp(1), 0, dp(1));
+            rightCol.addView(b, clp);
+        }
 
-        root.addView(suggestBar, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(34)));
-        root.addView(pad, new LinearLayout.LayoutParams(
+        body.addView(pad, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        body.addView(rightCol, new LinearLayout.LayoutParams(
+            dp(34), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout bottomRow = new LinearLayout(ctx);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setPadding(dp(3), dp(2), dp(3), dp(3));
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button sb = iconBtn("", "#BB0F172A", 14f);
+            sb.setOnClickListener(v -> {
+                if (idx < candidates.size()) {
+                    listener.onCommitWord(candidates.get(idx), !letterMode);
+                    clearPad();
+                }
+            });
+            sugBtns[i] = sb;
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            slp.setMargins(dp(1), 0, dp(1), 0);
+            bottomRow.addView(sb, slp);
+        }
+
+        Button resizeBtn = iconBtn("↘", "#AA0284C7", 13f);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        rlp.setMargins(dp(2), 0, 0, 0);
+        bottomRow.addView(resizeBtn, rlp);
+
+        root.addView(body, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(bottom);
+        root.addView(bottomRow, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(37)));
 
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
-        int savedW = prefs.getInt("w", Math.round(screenW * 0.94f));
-        int savedH = prefs.getInt("h", dp(260));
-        int savedX = prefs.getInt("x", 0);
-        int savedY = prefs.getInt("y", dp(180));
-
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
 
         params = new WindowManager.LayoutParams(
-            savedW, savedH, type,
+            prefs.getInt("w", Math.round(screenW * 0.94f)),
+            prefs.getInt("h", dp(285)),
+            type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         );
         params.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
-        params.x = savedX;
-        params.y = savedY;
+        params.x = prefs.getInt("x", 0);
+        params.y = prefs.getInt("y", dp(190));
 
         moveBtn.setOnTouchListener(new View.OnTouchListener() {
             int sx, sy;
@@ -200,8 +226,8 @@ public class FloatingDrawOverlay {
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                    params.width = Math.max(dp(220), sw + Math.round(e.getRawX() - tx));
-                    params.height = Math.max(dp(150), sh + Math.round(e.getRawY() - ty));
+                    params.width = Math.max(dp(210), sw + Math.round(e.getRawX() - tx));
+                    params.height = Math.max(dp(190), sh + Math.round(e.getRawY() - ty));
                     if (root.getWindowToken() != null) wm.updateViewLayout(root, params);
                     return true;
                 }
@@ -213,9 +239,25 @@ public class FloatingDrawOverlay {
             }
         });
 
+        modeBtn.setOnClickListener(v -> {
+            letterMode = !letterMode;
+            modeBtn.setText(letterMode ? "L" : "W");
+            prefs.edit().putBoolean("letter_mode", letterMode).apply();
+            clearPad();
+        });
+        doneBtn.setOnClickListener(v -> {
+            if (!candidates.isEmpty()) {
+                listener.onCommitWord(candidates.get(0), !letterMode);
+                clearPad();
+            }
+        });
         undoBtn.setOnClickListener(v -> {
             pad.undo();
             runRecognize();
+        });
+        kbBtn.setOnClickListener(v -> {
+            hide();
+            listener.onSwitchToTyping();
         });
         colorBtn.setOnClickListener(v -> {
             colorIdx = (colorIdx + 1) % inkColors.length;
@@ -225,27 +267,20 @@ public class FloatingDrawOverlay {
             widthIdx = (widthIdx + 1) % inkWidths.length;
             pad.invalidate();
         });
-        doneBtn.setOnClickListener(v -> {
-            if (!candidates.isEmpty()) {
-                listener.onCommitWord(candidates.get(0), true);
-                clearPad();
-            }
-        });
-        kbBtn.setOnClickListener(v -> {
+        closeBtn.setOnClickListener(v -> {
             hide();
-            listener.onRequestKeyboard();
+            listener.onCloseOverlay();
         });
-        closeBtn.setOnClickListener(v -> hide());
     }
     private void clearPad() {
         pad.clear();
         candidates.clear();
-        suggestBar.removeAllViews();
+        for (Button b : sugBtns) b.setText("");
     }
 
     private void runRecognize() {
-        suggestBar.removeAllViews();
         candidates.clear();
+        for (Button b : sugBtns) b.setText("");
         if (pad.strokes.isEmpty()) return;
         Ink.Builder b = Ink.builder();
         for (List<Ink.Point> pts : pad.strokes) {
@@ -275,18 +310,10 @@ public class FloatingDrawOverlay {
             for (String s : enList) {
                 if (merged.size() < 3 && !merged.contains(s)) merged.add(s);
             }
-            suggestBar.removeAllViews();
             candidates.clear();
-            for (String word : merged) {
-                candidates.add(word);
-                Button item = chip(word, Color.parseColor("#BB0F172A"), 14f);
-                item.setOnClickListener(v -> {
-                    listener.onCommitWord(word, true);
-                    clearPad();
-                });
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(30), 1f);
-                lp.setMargins(dp(2), 0, dp(2), 0);
-                suggestBar.addView(item, lp);
+            candidates.addAll(merged);
+            for (int i = 0; i < 3; i++) {
+                sugBtns[i].setText(i < candidates.size() ? candidates.get(i) : "");
             }
         };
 
@@ -359,6 +386,10 @@ public class FloatingDrawOverlay {
             float x = e.getX(), y = e.getY();
             long t = e.getEventTime();
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                if (letterMode && !candidates.isEmpty() && (t - lastUpTime) > 900L) {
+                    listener.onCommitWord(candidates.get(0), false);
+                    clearPad();
+                }
                 curPath = new Path();
                 curPath.moveTo(x, y);
                 paths.add(curPath);
@@ -375,6 +406,7 @@ public class FloatingDrawOverlay {
                 return true;
             }
             if (e.getAction() == MotionEvent.ACTION_UP) {
+                lastUpTime = t;
                 runRecognize();
                 return true;
             }
